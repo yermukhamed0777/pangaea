@@ -32,6 +32,12 @@ export default function Workbench() {
     activeWorker.current = null;
   }
 
+  function cancelAnalysis() {
+    if (!activeWorker.current) return;
+    stopWorker();
+    setStatus("cancelled");
+  }
+
   function run(input: string | File = text) {
     stopWorker();
     setError(null);
@@ -138,7 +144,10 @@ export default function Workbench() {
                 <textarea
                   id="reviews"
                   value={text}
-                  onChange={(e) => setText(e.target.value)}
+                  onChange={(e) => {
+                    cancelAnalysis();
+                    setText(e.target.value);
+                  }}
                   rows={14}
                   placeholder={"5 | 2026-03-02 | author | The texture is light and absorbs in 20 seconds."}
                   className="mt-3 w-full resize-y border border-line bg-white/40 p-3 font-mono text-[11px] leading-relaxed outline-none focus:border-ink"
@@ -171,10 +180,8 @@ export default function Workbench() {
                 )}
                 <div className="mt-5 flex flex-wrap gap-3">
                   <button onClick={() => {
-                    if (status === "running") {
-                      stopWorker();
-                      setStatus("cancelled");
-                    } else run();
+                    if (status === "running") cancelAnalysis();
+                    else run();
                   }} className="btn-solid !px-5 !py-3">
                     <Play size={14} /> {status === "running" ? "Cancel analysis" : "Analyze"}
                   </button>

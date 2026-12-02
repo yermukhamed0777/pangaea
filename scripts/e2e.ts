@@ -120,6 +120,41 @@ try {
   assert.deepEqual(afterCancel.analysis, report.analysis);
   console.log("PASS e2e: cancel a large local import on mobile and retain the prior report");
 
+  const workerRequested = Promise.withResolvers<void>();
+  const releaseWorker = Promise.withResolvers<void>();
+  await page.route("**/turbopack-worker-*.js", async (route) => {
+    workerRequested.resolve();
+    await releaseWorker.promise;
+    await route.continue();
+  });
+  const editor = page.getByRole("textbox", { name: "One review per line" });
+  const manualText = "I edited these reviews while the file was loading.";
+  try {
+    await page.getByLabel("Or load a local file").setInputFiles({
+      name: "pending.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from("rating,text\n5,Original file contents"),
+    });
+    const running = page.getByRole("status").getByText("Analyzing reviews…");
+    await running.waitFor();
+    await Promise.race([
+      workerRequested.promise,
+      running.waitFor({ state: "hidden" }).then(() => { throw new Error("Import ended before its worker was held"); }),
+    ]);
+    await editor.fill(manualText);
+    await page.getByRole("status").getByText(/Analysis cancelled/).waitFor({ timeout: 4000 });
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    releaseWorker.resolve();
+  }
+  const [retainedAfterEdit] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: /Export report/ }).click(),
+  ]);
+  assert.equal(await editor.inputValue(), manualText);
+  assert.deepEqual(JSON.parse(readFileSync((await retainedAfterEdit.path())!, "utf8")).analysis, report.analysis);
+  console.log("PASS e2e: editing during an import preserves the new text and prior report");
+
   await page.setViewportSize({ width: 768, height: 1024 });
   await page.getByLabel("Or load a local file").setInputFiles({
     name: "reviews.csv",
@@ -138,7 +173,7 @@ try {
   );
   console.log("PASS e2e: zero external network requests");
   console.log("PASS e2e: imported review text was not transmitted");
-  console.log("e2e: 7 checks passed");
+  console.log("e2e: 8 checks passed");
 } finally {
   if (browser) await browser.close();
   if (server) await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
