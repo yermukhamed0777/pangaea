@@ -1,6 +1,6 @@
 /**
  * Browser end-to-end check against the static export. Serves `out/` locally
- * under /pangaea, drives a real Chromium browser, and asserts no external
+ * at the build's configured base path, drives Chromium, and asserts no external
  * network requests. Set CAPTURE=1 to write deterministic screenshots to
  * docs/walkthrough/ for a later recorded walkthrough.
  */
@@ -10,10 +10,13 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { chromium } from "playwright-core";
 import type { AddressInfo } from "node:net";
+import { syntheticReviews } from "./bench-fixtures.ts";
 
 const root = process.cwd();
 const outDir = join(root, "out");
 const REMOTE = process.env.E2E_BASE_URL?.replace(/\/$/, "") || "";
+const configuredPath = process.env.PANGAEA_BASE_PATH ?? "/pangaea";
+const basePath = configuredPath === "/" ? "" : configuredPath;
 if (!REMOTE && !existsSync(join(outDir, "index.html"))) {
   console.error("e2e: run `npm run build` first, or set E2E_BASE_URL");
   process.exit(1);
@@ -31,8 +34,10 @@ const TYPES: Record<string, string> = {
 
 const server = REMOTE ? null : createServer((req, res) => {
   let pathname = decodeURIComponent(new URL(req.url || "/", "http://localhost").pathname);
-  if (!pathname.startsWith("/pangaea")) { res.writeHead(404); res.end(); return; }
-  pathname = pathname.slice("/pangaea".length) || "/";
+  if (basePath && pathname !== basePath && !pathname.startsWith(`${basePath}/`)) {
+    res.writeHead(404); res.end(); return;
+  }
+  pathname = pathname.slice(basePath.length) || "/";
   if (pathname === "/") pathname = "/index.html";
   else if (!extname(pathname)) pathname += ".html";
   const file = join(outDir, pathname);
@@ -71,13 +76,13 @@ try {
   const capture = process.env.CAPTURE === "1";
   if (capture) mkdirSync(join(root, "docs", "walkthrough"), { recursive: true });
 
-  await page.goto(`${base}/pangaea/`, { waitUntil: "networkidle" });
+  await page.goto(`${base}${basePath}/`, { waitUntil: "networkidle" });
   assert.match(await page.locator("h1").first().innerText(), /Know what/);
   console.log("PASS e2e: landing page renders");
   if (capture) await page.screenshot({ path: join(root, "docs", "walkthrough", "01-landing.png"), animations: "disabled" });
 
   await page.getByRole("link", { name: /Open workbench/ }).first().click();
-  await page.waitForURL(/\/pangaea\/workbench/);
+  await page.waitForURL((url) => url.pathname.replace(/\/$/, "") === `${basePath}/workbench`);
   await page.getByRole("button", { name: /Demo data/ }).click();
   await page.getByText("Analysis complete").waitFor();
   const body = await page.locator("body").textContent() || "";
@@ -97,6 +102,25 @@ try {
   assert.equal("score" in report.analysis, false);
   console.log("PASS e2e: exported report matches the on-screen analysis");
 
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.getByLabel("Or load a local file").setInputFiles({
+    name: "large-synthetic.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(syntheticReviews(20_000))),
+  });
+  await page.getByRole("status").getByText("Analyzing reviews…").waitFor();
+  assert.equal(await page.getByRole("button", { name: /Export report/ }).isDisabled(), true);
+  await page.getByRole("button", { name: /Cancel analysis/ }).click({ timeout: 4000 });
+  await page.getByRole("status").getByText(/Analysis cancelled/).waitFor();
+  const [retained] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: /Export report/ }).click(),
+  ]);
+  const afterCancel = JSON.parse(readFileSync((await retained.path())!, "utf8"));
+  assert.deepEqual(afterCancel.analysis, report.analysis);
+  console.log("PASS e2e: cancel a large local import on mobile and retain the prior report");
+
+  await page.setViewportSize({ width: 768, height: 1024 });
   await page.getByLabel("Or load a local file").setInputFiles({
     name: "reviews.csv",
     mimeType: "text/csv",
@@ -114,7 +138,7 @@ try {
   );
   console.log("PASS e2e: zero external network requests");
   console.log("PASS e2e: imported review text was not transmitted");
-  console.log("e2e: 6 checks passed");
+  console.log("e2e: 7 checks passed");
 } finally {
   if (browser) await browser.close();
   if (server) await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));

@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Download, FlaskConical, Info, Play, Trash2 } from "lucide-react";
 import { analyze } from "../../lib/engine";
-import { parseReviews, type ImportFormat } from "../../lib/imports";
+import type { ImportFormat } from "../../lib/imports";
+import type { ReviewAnalysisResult } from "../../lib/analysis.worker";
 import { compareOffers, savingPercent } from "../../lib/cost";
 import { demoOffers, demoReviews, demoText } from "../../lib/sample";
 import { eventSink } from "../../lib/events";
@@ -12,26 +13,58 @@ import type { Offer } from "../../lib/types";
 
 export default function Workbench() {
   const [text, setText] = useState("");
-  const [ran, setRan] = useState(false);
+  const [status, setStatus] = useState<"idle" | "running" | "complete" | "cancelled">("idle");
   const [format, setFormat] = useState<ImportFormat>("pipe");
   const [error, setError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState(() => analyze(demoReviews()));
   const [offers, setOffers] = useState<Offer[]>(demoOffers);
   const [openSignal, setOpenSignal] = useState<string | null>("timing-burst");
+  const activeWorker = useRef<Worker | null>(null);
 
   const costs = useMemo(() => compareOffers(offers), [offers]);
   const saving = useMemo(() => savingPercent(costs), [costs]);
 
   useEffect(() => { eventSink.emit("workbench.opened"); }, []);
+  useEffect(() => () => { activeWorker.current?.terminate(); }, []);
 
-  function run(input = text) {
-    const parsed = parseReviews(input);
-    if (!parsed.error) eventSink.emit("analysis.run");
-    setFormat(parsed.format);
-    setError(parsed.error);
-    const reviews = parsed.reviews.length ? parsed.reviews : demoReviews();
-    setAnalysis(analyze(reviews));
-    setRan(!parsed.error);
+  function stopWorker() {
+    activeWorker.current?.terminate();
+    activeWorker.current = null;
+  }
+
+  function run(input: string | File = text) {
+    stopWorker();
+    setError(null);
+    setStatus("running");
+    const fail = () => {
+      stopWorker();
+      setError("Analysis could not run. Try again or open the workbench in another browser.");
+      setStatus("idle");
+    };
+    try {
+      const worker = new Worker(new URL("../../lib/analysis.worker.ts", import.meta.url), { type: "module" });
+      activeWorker.current = worker;
+      worker.onerror = worker.onmessageerror = () => {
+        if (activeWorker.current === worker) fail();
+      };
+      worker.onmessage = ({ data }: MessageEvent<ReviewAnalysisResult>) => {
+        if (activeWorker.current !== worker) return;
+        if ("failed" in data) {
+          fail();
+          return;
+        }
+        stopWorker();
+        if (data.loadedText !== undefined) setText(data.loadedText);
+        if (!data.error) eventSink.emit("analysis.run");
+        setFormat(data.format);
+        setError(data.error);
+        setAnalysis(data.analysis);
+        setStatus(data.error ? "idle" : "complete");
+      };
+      worker.postMessage(input);
+    } catch {
+      fail();
+    }
   }
 
   function loadDemo() {
@@ -71,7 +104,7 @@ export default function Workbench() {
             <span className="font-serif text-[26px] tracking-tight">pangaea</span>
             <span className="hidden sm:inline font-mono text-[9px] uppercase tracking-[0.2em] text-muted mt-1">/ workbench</span>
           </Link>
-          <button onClick={exportReport} className="inline-flex items-center gap-2 border border-ink px-4 py-2 font-mono text-[10px] uppercase tracking-[0.12em] hover:bg-acid">
+          <button onClick={exportReport} disabled={status === "running"} className="inline-flex items-center gap-2 border border-ink px-4 py-2 font-mono text-[10px] uppercase tracking-[0.12em] hover:bg-acid disabled:opacity-50">
             <Download size={14} /> Export report
           </button>
         </div>
@@ -120,13 +153,11 @@ export default function Workbench() {
                     id="review-file"
                     type="file"
                     accept=".csv,.json,.txt,text/csv,application/json,text/plain"
-                    onChange={async (e) => {
+                    onChange={(e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;
                       eventSink.emit("import.file");
-                      const content = await file.text();
-                      setText(content);
-                      run(content);
+                      run(file);
                       e.target.value = "";
                     }}
                     className="mt-2 block w-full font-mono text-[10px] text-muted file:border file:border-ink file:bg-paper file:px-3 file:py-1.5 file:font-mono file:text-[10px] file:uppercase file:tracking-[0.1em] file:text-ink"
@@ -139,17 +170,26 @@ export default function Workbench() {
                   </p>
                 )}
                 <div className="mt-5 flex flex-wrap gap-3">
-                  <button onClick={() => run()} className="btn-solid !px-5 !py-3">
-                    <Play size={14} /> Analyze
+                  <button onClick={() => {
+                    if (status === "running") {
+                      stopWorker();
+                      setStatus("cancelled");
+                    } else run();
+                  }} className="btn-solid !px-5 !py-3">
+                    <Play size={14} /> {status === "running" ? "Cancel analysis" : "Analyze"}
                   </button>
                   <button onClick={loadDemo} className="btn-outline !px-5 !py-3">
                     <FlaskConical size={14} /> Demo data
                   </button>
-                  <button onClick={() => { setText(""); setRan(false); }} className="inline-flex items-center gap-2 border border-line px-4 py-3 font-mono text-[10px] uppercase tracking-[0.12em] text-muted hover:border-ink hover:text-ink">
+                  <button onClick={() => { stopWorker(); setText(""); setError(null); setStatus("idle"); }} className="inline-flex items-center gap-2 border border-line px-4 py-3 font-mono text-[10px] uppercase tracking-[0.12em] text-muted hover:border-ink hover:text-ink">
                     <Trash2 size={14} /> Clear
                   </button>
                 </div>
-                {ran && <p className="mt-4 font-mono text-[10px] uppercase tracking-[0.12em] text-acid-dim">Analysis complete</p>}
+                <p role="status" className="mt-4 font-mono text-[10px] uppercase tracking-[0.12em] text-acid-dim">
+                  {status === "running" && "Analyzing reviews…"}
+                  {status === "complete" && "Analysis complete"}
+                  {status === "cancelled" && "Analysis cancelled. The previous report is still available."}
+                </p>
               </div>
             </div>
 
