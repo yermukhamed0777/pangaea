@@ -155,6 +155,56 @@ try {
   assert.deepEqual(JSON.parse(readFileSync((await retainedAfterEdit.path())!, "utf8")).analysis, report.analysis);
   console.log("PASS e2e: editing during an import preserves the new text and prior report");
 
+  // Regression: cancelling without an input change preserves the prior parse error;
+  // cancelling via an input edit does not restore a stale parse error.
+  await editor.fill("[{\"rating\": 5");
+  await page.getByRole("button", { name: /^Analyze$/ }).click();
+  const alert = page.locator("main p[role=\"alert\"]");
+  await alert.waitFor();
+  const parseErrorText = (await alert.textContent()) || "";
+  assert.match(parseErrorText, /Invalid JSON/);
+
+  const holdSameInput = Promise.withResolvers<void>();
+  const releaseSameInput = Promise.withResolvers<void>();
+  await page.route("**/turbopack-worker-*.js", async (route) => {
+    holdSameInput.resolve();
+    await releaseSameInput.promise;
+    await route.continue();
+  });
+  try {
+    await page.getByRole("button", { name: /^Analyze$/ }).click();
+    await page.getByRole("status").getByText("Analyzing reviews…").waitFor();
+    await holdSameInput.promise;
+    await page.getByRole("button", { name: /Cancel analysis/ }).click({ timeout: 4000 });
+    await page.getByRole("status").getByText(/Analysis cancelled/).waitFor({ timeout: 4000 });
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    releaseSameInput.resolve();
+  }
+  await alert.waitFor();
+  assert.equal((await alert.textContent()) || "", parseErrorText);
+  console.log("PASS e2e: cancelling without input change preserves the prior parse error");
+
+  const holdChangedInput = Promise.withResolvers<void>();
+  const releaseChangedInput = Promise.withResolvers<void>();
+  await page.route("**/turbopack-worker-*.js", async (route) => {
+    holdChangedInput.resolve();
+    await releaseChangedInput.promise;
+    await route.continue();
+  });
+  try {
+    await page.getByRole("button", { name: /^Analyze$/ }).click();
+    await page.getByRole("status").getByText("Analyzing reviews…").waitFor();
+    await holdChangedInput.promise;
+    await editor.fill("5 | 2026-03-02 | alice | Valid replacement review.");
+    await page.getByRole("status").getByText(/Analysis cancelled/).waitFor({ timeout: 4000 });
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    releaseChangedInput.resolve();
+  }
+  assert.equal(await alert.count(), 0);
+  console.log("PASS e2e: cancelling after editing input does not restore stale parse error");
+
   await page.setViewportSize({ width: 768, height: 1024 });
   await page.getByLabel("Or load a local file").setInputFiles({
     name: "reviews.csv",
@@ -173,7 +223,7 @@ try {
   );
   console.log("PASS e2e: zero external network requests");
   console.log("PASS e2e: imported review text was not transmitted");
-  console.log("e2e: 8 checks passed");
+  console.log("e2e: 10 checks passed");
 } finally {
   if (browser) await browser.close();
   if (server) await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
