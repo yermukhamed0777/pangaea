@@ -20,8 +20,7 @@ export default function Workbench() {
   const [offers, setOffers] = useState<Offer[]>(demoOffers);
   const [openSignal, setOpenSignal] = useState<string | null>("timing-burst");
   const activeWorker = useRef<Worker | null>(null);
-  const priorError = useRef<string | null>(null);
-  const errorInput = useRef<string | null>(null);
+  const lastParseError = useRef<{ message: string; input: string } | null>(null);
 
   const costs = useMemo(() => compareOffers(offers), [offers]);
   const saving = useMemo(() => savingPercent(costs), [costs]);
@@ -34,27 +33,26 @@ export default function Workbench() {
     activeWorker.current = null;
   }
 
+  function errorForInput(value: string) {
+    return lastParseError.current && lastParseError.current.input === value
+      ? lastParseError.current.message
+      : null;
+  }
+
   function cancelAnalysis(nextText?: string) {
     if (!activeWorker.current) return;
     stopWorker();
-    const currentText = nextText ?? text;
-    const restored = priorError.current && errorInput.current === currentText ? priorError.current : null;
-    priorError.current = null;
-    if (!restored) errorInput.current = null;
-    setError(restored);
+    setError(errorForInput(nextText ?? text));
     setStatus("cancelled");
   }
 
   function run(input: string | File = text) {
-    const savedError = activeWorker.current ? priorError.current : error;
     stopWorker();
-    priorError.current = savedError;
     setError(null);
     setStatus("running");
     const fail = () => {
       stopWorker();
-      priorError.current = null;
-      errorInput.current = null;
+      lastParseError.current = null;
       setError("Analysis could not run. Try again or open the workbench in another browser.");
       setStatus("idle");
     };
@@ -71,9 +69,11 @@ export default function Workbench() {
           return;
         }
         stopWorker();
-        priorError.current = null;
+        const resolvedInput = data.loadedText ?? (typeof input === "string" ? input : null);
         if (data.loadedText !== undefined) setText(data.loadedText);
-        errorInput.current = data.error ? (data.loadedText ?? (typeof input === "string" ? input : text)) : null;
+        lastParseError.current = data.error && resolvedInput !== null
+          ? { message: data.error, input: resolvedInput }
+          : null;
         if (!data.error) eventSink.emit("analysis.run");
         setFormat(data.format);
         setError(data.error);
@@ -159,8 +159,8 @@ export default function Workbench() {
                   value={text}
                   onChange={(e) => {
                     const next = e.target.value;
-                    cancelAnalysis(next);
-                    if (errorInput.current !== next) errorInput.current = null;
+                    if (activeWorker.current) cancelAnalysis(next);
+                    else setError(errorForInput(next));
                     setText(next);
                   }}
                   rows={14}
@@ -203,7 +203,7 @@ export default function Workbench() {
                   <button onClick={loadDemo} className="btn-outline !px-5 !py-3">
                     <FlaskConical size={14} /> Demo data
                   </button>
-                  <button onClick={() => { stopWorker(); priorError.current = null; errorInput.current = null; setText(""); setError(null); setStatus("idle"); }} className="inline-flex items-center gap-2 border border-line px-4 py-3 font-mono text-[10px] uppercase tracking-[0.12em] text-muted hover:border-ink hover:text-ink">
+                  <button onClick={() => { stopWorker(); lastParseError.current = null; setText(""); setError(null); setStatus("idle"); }} className="inline-flex items-center gap-2 border border-line px-4 py-3 font-mono text-[10px] uppercase tracking-[0.12em] text-muted hover:border-ink hover:text-ink">
                     <Trash2 size={14} /> Clear
                   </button>
                 </div>

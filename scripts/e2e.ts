@@ -185,6 +185,34 @@ try {
   assert.equal((await alert.textContent()) || "", parseErrorText);
   console.log("PASS e2e: cancelling without input change preserves the prior parse error");
 
+  // Regression: edit away from invalid input (clears stale error), restore original invalid input,
+  // then rerun and cancel — the prior parse error must remain consistently restored.
+  await editor.fill('[{"rating": 5}]');
+  assert.equal(await alert.count(), 0);
+  await editor.fill('[{"rating": 5');
+  await alert.waitFor();
+  assert.equal((await alert.textContent()) || "", parseErrorText);
+  const holdRestoredInput = Promise.withResolvers<void>();
+  const releaseRestoredInput = Promise.withResolvers<void>();
+  await page.route("**/turbopack-worker-*.js", async (route) => {
+    holdRestoredInput.resolve();
+    await releaseRestoredInput.promise;
+    await route.continue();
+  });
+  try {
+    await page.getByRole("button", { name: /^Analyze$/ }).click();
+    await page.getByRole("status").getByText("Analyzing reviews…").waitFor();
+    await holdRestoredInput.promise;
+    await page.getByRole("button", { name: /Cancel analysis/ }).click({ timeout: 4000 });
+    await page.getByRole("status").getByText(/Analysis cancelled/).waitFor({ timeout: 4000 });
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    releaseRestoredInput.resolve();
+  }
+  await alert.waitFor();
+  assert.equal((await alert.textContent()) || "", parseErrorText);
+  console.log("PASS e2e: cancelling rerun after edit and restore preserves the prior parse error");
+
   const holdChangedInput = Promise.withResolvers<void>();
   const releaseChangedInput = Promise.withResolvers<void>();
   await page.route("**/turbopack-worker-*.js", async (route) => {
