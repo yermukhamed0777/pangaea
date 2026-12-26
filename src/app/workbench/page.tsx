@@ -33,8 +33,12 @@ export default function Workbench() {
     activeWorker.current = null;
   }
 
+  function normalizeLineEndings(value: string) {
+    return value.replace(/\r\n?/g, "\n");
+  }
+
   function errorForInput(value: string) {
-    return lastParseError.current && lastParseError.current.input === value
+    return lastParseError.current && lastParseError.current.input === normalizeLineEndings(value)
       ? lastParseError.current.message
       : null;
   }
@@ -72,7 +76,7 @@ export default function Workbench() {
         const resolvedInput = data.loadedText ?? (typeof input === "string" ? input : null);
         if (data.loadedText !== undefined) setText(data.loadedText);
         lastParseError.current = data.error && resolvedInput !== null
-          ? { message: data.error, input: resolvedInput }
+          ? { message: data.error, input: normalizeLineEndings(resolvedInput) }
           : null;
         if (!data.error) eventSink.emit("analysis.run");
         setFormat(data.format);
