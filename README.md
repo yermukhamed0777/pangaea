@@ -34,7 +34,8 @@ the same build and passed the same six browser checks. See `docs/RELEASE.md`.
   excluded IDs (`src/app/workbench/page.tsx`).
 - **Local-only event counts** — five allowlisted event names, no text, no
   transmission (`src/lib/events.ts`).
-- **Zero network calls, zero accounts, zero API keys** in the browser build.
+- **Zero external requests, zero accounts, zero API keys** in the browser build.
+  The browser loads the analysis worker from the same origin. Review text stays on the device.
   Verified by `npm run check:offline` and a browser check.
 
 Measured on this machine (commands and results in `docs/RELEASE.md`): 42/42
