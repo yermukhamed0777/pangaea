@@ -7,7 +7,7 @@ not a marketing site, and not a verdict engine.
 
 **Canonical demonstration URL:** https://yermukhamed0777.github.io/pangaea/
 (verified 2026-11-26, HTTP 200, length 52115). An alternative Vercel production
-deployment is retained at https://pangaea-gules.vercel.app/pangaea — both served
+deployment is retained at https://pangaea-gules.vercel.app/ — both served
 the same build and passed the same six browser checks. See `docs/RELEASE.md`.
 
 > The reviewed release state was `129f4ed`; deployment evidence is at `42a2a00`
